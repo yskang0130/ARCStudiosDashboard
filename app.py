@@ -1,4 +1,3 @@
-
 import os
 import uuid
 import io
@@ -20,6 +19,19 @@ engine = create_engine(DATABASE_URL)
 app = dash.Dash(__name__)
 app.title = "ARC Dashboard"
 server = app.server
+
+
+# Define event group mapping
+def map_event_group(event_id):
+    if event_id in [1,2,3]:
+        return 'Camp2024-London'
+    elif event_id in [4,5,6]:
+        return 'Camp2024-Seoul'
+    elif event_id in [7,8,9]:
+        return 'Camp2025-London'
+    elif event_id in [10,11,12]:
+        return 'Camp2025-Seoul'
+    return 'other'
 
 app.layout = html.Div([
     html.H2("ARC Event Data Uploader & Dashboard"),
@@ -91,14 +103,39 @@ def build_dashboard(session_id, conn):
 
     if df_event_metrics.empty:
         return html.Div("No data found for this session.")
-
+    # Add event groups
+    df_event_metrics["EventGroup"] = df_event_metrics["EventID"].apply(map_event_group)
     df_engagement = df_engagement.merge(df_event, on="EventID", how="left")
+    df_engagement["EventGroup"] = df_engagement["EventID"].apply(map_event_group)
     df_cart = df_cart.merge(df_sales[["EventID", "PromoKey"]], on="EventID", how="left")
     df_cart = df_cart.merge(df_promo, on="PromoKey", how="left")
+    df_cart["EventGroup"] = df_cart["EventID"].apply(map_event_group)
 
-    revenue_fig = px.bar(df_event_metrics, x="EventID", y="EventRevenue", title="Revenue per Event")
-    pen_fig = px.bar(df_event_metrics, x="EventID", y="EventPromoPenetrationRate", title="Promo Penetration Rate per Event")
-    overview_tab = html.Div([html.H3("Event-level KPIs"), dcc.Graph(figure=revenue_fig), dcc.Graph(figure=pen_fig)])
+    # df_engagement = df_engagement.merge(df_event, on="EventID", how="left")
+    # df_cart = df_cart.merge(df_sales[["EventID", "PromoKey"]], on="EventID", how="left")
+    # df_cart = df_cart.merge(df_promo, on="PromoKey", how="left")
+ 
+    # ---------------- Overview Tab ----------------
+
+    revenue_fig = px.bar(
+        df_event_metrics.groupby("EventGroup")["EventRevenue"].sum().reset_index(),
+        x="EventGroup", y="EventRevenue", title="Revenue per Event Group"
+    )
+
+    participants_fig = px.bar(
+        df_engagement.groupby("EventGroup")["StudentID"].count().reset_index(name="ParticipantCount"),
+        x="EventGroup", y="ParticipantCount", title="Participants per Event Group"
+    )
+
+    # pen_fig = px.bar(df_event_metrics, x="EventID", y="EventPromoPenetrationRate", title="Promo Penetration Rate per Event")
+    overview_tab = html.Div([
+        html.H4("Revenue Overview"),
+        dcc.Graph(figure=revenue_fig),
+        html.H4("Participation Overview"),
+        dcc.Graph(figure=participants_fig)
+    ])
+
+    # ---------------- Participants Tab ----------------
 
     unique_dates = sorted(df_engagement["EventDateKey"].dropna().unique())
     if len(unique_dates) > 0:
@@ -107,22 +144,40 @@ def build_dashboard(session_id, conn):
     else:
         min_date = max_date = None
 
+    student_count_fig = px.bar(
+        df_engagement.groupby("EventGroup")["StudentID"].nunique().reset_index(name="StudentCount"),
+        x="EventGroup", y="StudentCount", title="Student Count per Event Group"
+    )
+
     participant_tab = html.Div([
         html.H4("Filter by Event Date:"),
         dcc.DatePickerRange(id='participant-date-picker', start_date=min_date, end_date=max_date, display_format='YYYY-MM-DD'),
         html.Br(),
         dcc.Graph(id='location-graph'),
-        dcc.Graph(id='index-graph')
+        dcc.Graph(figure=student_count_fig)
     ])
 
-    funnel_counts = df_cart["order_converted"].value_counts().rename(index={1: "Converted", 0: "Not Converted"})
-    funnel_fig = px.pie(names=funnel_counts.index, values=funnel_counts.values, title="Conversion Funnel")
+    # ---------------- Promotions Tab ----------------
+    
+    # promo_pen_fig = px.bar(
+    #     df_cart.groupby("EventGroup")["PromoKey"].apply(lambda x: x.notna().mean()).reset_index(name="PromoPenRate"),
+    #     x="EventGroup", y="PromoPenRate", title="Promo Penetration Rate per Event Group"
+    # )
+
+    promo_pen_fig = px.bar(df_event_metrics, x="EventID", y="EventPromoPenetrationRate", title="Promo Penetration Rate per Event")
+    
+    funnel_counts = df_cart["order_converted"].value_counts().rename(index={1: "Not Converted", 0: "Converted"})
+    funnel_fig = px.pie(names=funnel_counts.index, values=funnel_counts.values, title="Conversion Ratio")
     time_fig = px.box(df_cart[df_cart["category_time_bucket"] != "Not Converted"], x="DiscountType", y="conversion_time", title="Conversion Time by Discount Type")
-    promo_tab = html.Div([dcc.Graph(figure=funnel_fig), dcc.Graph(figure=time_fig)])
+    promo_tab = html.Div([dcc.Graph(figure=promo_pen_fig), dcc.Graph(figure=time_fig)])
+
+    # ---------------- Monthly Trends Tab ----------------
 
     monthly_rev_fig = px.line(df_monthly_metrics, x="MonthYear", y="MonthlyRevenue", title="Monthly Revenue Trend")
     monthly_pen_fig = px.line(df_monthly_metrics, x="MonthYear", y="MonthlyPromoPenetrationRate", title="Monthly Promo Penetration")
     monthly_tab = html.Div([dcc.Graph(figure=monthly_rev_fig), dcc.Graph(figure=monthly_pen_fig)])
+
+    # ---------------- Cart Conversion Tab ----------------
 
     conversion_box = px.box(
         df_cart[df_cart["category_time_bucket"] != "Not Converted"],
@@ -152,7 +207,7 @@ def build_dashboard(session_id, conn):
         dcc.Tabs([
             dcc.Tab(label="Overview", children=[overview_tab]),
             dcc.Tab(label="Participants", children=[participant_tab]),
-            dcc.Tab(label="Promo Funnel", children=[promo_tab]),
+            dcc.Tab(label="Promotions", children=[promo_tab]),
             dcc.Tab(label="Monthly Trends", children=[monthly_tab]),
             dcc.Tab(label="Cart Conversion", children=[cart_conversion_tab])
         ]),
@@ -177,7 +232,6 @@ def load_dashboard(n_clicks, session_id):
 
 @app.callback(
     Output('location-graph', 'figure'),
-    Output('index-graph', 'figure'),
     Input('participant-date-picker', 'start_date'),
     Input('participant-date-picker', 'end_date'),
     State('engagement-store', 'data')
@@ -190,9 +244,11 @@ def update_participant_graphs(start_date, end_date, data):
     if start_date and end_date:
         df = df[(df["EventDate"] >= pd.to_datetime(start_date)) & (df["EventDate"] <= pd.to_datetime(end_date))]
     location_fig = px.bar(df.groupby("Location").size().reset_index(name="Participants"), x="Location", y="Participants", title="Participant Count per Location")
-    index_fig = px.box(df, y="ParticipantIndex", title="Distribution of Participant Index")
-    return location_fig, index_fig
+    return location_fig
 
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 8080))  # Render expects port 8080
-    app.run(host="0.0.0.0", port=port, debug=True)
+   port = int(os.environ.get("PORT", 8080))  # Render expects port 8080
+   app.run(host="0.0.0.0", port=port, debug=True)
+
+# if __name__ == "__main__":
+#     app.run(debug=True)
